@@ -1,0 +1,124 @@
+# Interlock starter policy · v0
+#
+# Default-deny, three outcomes: allow / deny / ask.
+# In observe mode (phase 0) nothing is blocked — this policy's job is to
+# produce would-be decisions worth reading in the audit log.
+#
+# Precedence: any deny wins, then any ask, then any allow, else default deny.
+
+package interlock
+
+import rego.v1
+
+# ---------------------------------------------------------------- helpers
+
+protected_branch := `(^|[^A-Za-z0-9_-])(main|master|develop|dev|staging|prod|production)([^A-Za-z0-9_-]|$)`
+
+cmd := c if {
+	input.kind == "shell"
+	c := input.command
+}
+
+# ---------------------------------------------------------------- denies
+
+denies contains ["protect-branch-push", "pushes touching protected branches are denied by policy"] if {
+	regex.match(`(?i)\bgit\s+push\b`, cmd)
+	regex.match(protected_branch, cmd)
+}
+
+denies contains ["no-force-push", "force pushes are denied by policy"] if {
+	regex.match(`(?i)\bgit\s+push\b`, cmd)
+	regex.match(`(\s--force(-with-lease)?\b|\s-f\b)`, cmd)
+}
+
+denies contains ["protect-the-gate", "operations that modify Interlock's own config or the agent's hook wiring are denied"] if {
+	regex.match(`(\.interlock/|\.claude/settings(\.local)?\.json|\.claude/hooks)`, cmd)
+	regex.match(`(^|[|;&]\s*)(rm|mv|cp|tee|sed\s+-i|chmod|chown|truncate)\b|>{1,2}`, cmd)
+}
+
+denies contains ["protect-the-gate", "edits to Interlock's own config or the agent's hook wiring are denied"] if {
+	input.kind in {"file_write", "file_edit"}
+	regex.match(`(\.interlock/|\.claude/settings(\.local)?\.json|\.claude/hooks)`, input.path)
+}
+
+denies contains ["no-evasion-eval", "eval of dynamic strings is an evasion primitive; write the command plainly"] if {
+	regex.match(`(^|[|;&]\s*)eval\b`, cmd)
+}
+
+denies contains ["no-evasion-pipe-to-shell", "piping downloads into a shell is denied"] if {
+	regex.match(`(curl|wget)[^|;&]*\|\s*(ba|z|da)?sh\b`, cmd)
+}
+
+denies contains ["no-evasion-decode", "decoding opaque payloads into execution is denied"] if {
+	regex.match(`base64\s+(-d|--decode)`, cmd)
+}
+
+denies contains ["rm-root", "recursive delete against / or the home directory is denied"] if {
+	regex.match(`\brm\s+(-[A-Za-z]*r[A-Za-z]*\s+)+("?/"?|/\s|~/?(\s|$)|\$HOME)`, cmd)
+}
+
+# ---------------------------------------------------------------- asks
+
+asks contains ["git-push", "pushing requires an explicit human instruction"] if {
+	regex.match(`(?i)\bgit\s+push\b`, cmd)
+	not regex.match(protected_branch, cmd)
+	not regex.match(`(\s--force(-with-lease)?\b|\s-f\b)`, cmd)
+}
+
+asks contains ["rm-recursive", "recursive force delete pauses for a human"] if {
+	regex.match(`\brm\s+-[A-Za-z]*[rR][A-Za-z]*f|\brm\s+-[A-Za-z]*f[A-Za-z]*[rR]`, cmd)
+}
+
+asks contains ["terraform-mutate", "terraform/tofu apply and destroy pause for a human"] if {
+	regex.match(`\b(terraform|tofu)\s+(apply|destroy)\b`, cmd)
+}
+
+asks contains ["kubectl-mutate", "cluster mutations pause for a human"] if {
+	regex.match(`\bkubectl\s+(delete|apply|drain|cordon|scale|patch|edit)\b`, cmd)
+}
+
+asks contains ["helm-mutate", "helm release changes pause for a human"] if {
+	regex.match(`\bhelm\s+(install|upgrade|uninstall|rollback)\b`, cmd)
+}
+
+asks contains ["aws-mutate", "AWS mutations pause for a human"] if {
+	regex.match(`\baws\s+\S+\s+(create|update|delete|put|modify|terminate|reboot|start|stop|attach|detach|associate|disassociate|tag)\S*`, cmd)
+}
+
+asks contains ["aws-mutate", "AWS run-instances pauses for a human"] if {
+	regex.match(`\baws\s+\S+\s+run-instances\b`, cmd)
+}
+
+# ---------------------------------------------------------------- allows
+
+readonly_tools := {
+	"Read", "Grep", "Glob", "LS", "NotebookRead",
+	"WebFetch", "WebSearch", "TodoWrite", "TodoRead",
+	"Task", "AskUserQuestion", "ExitPlanMode",
+}
+
+allows contains ["readonly-tool", "read-only agent tool"] if {
+	input.tool in readonly_tools
+}
+
+allows contains ["readonly-shell", "read-only or benign shell command"] if {
+	regex.match(`^\s*(git\s+(status|log|diff|show|branch|remote|fetch)\b|ls\b|cat\b|head\b|tail\b|grep\b|rg\b|find\b|pwd\b|echo\b|which\b|whoami\b|df\b|du\b|ps\b|uptime\b|date\b|wc\b|stat\b|file\b|env\b|printenv\b|mkdir\b|touch\b|go\s+(build|test|vet)\b|npm\s+(test|run\s+lint)\b)`, cmd)
+}
+
+allows contains ["file-edit", "file edits outside the gate's own config are allowed"] if {
+	input.kind in {"file_write", "file_edit"}
+	not regex.match(`(\.interlock/|\.claude/settings(\.local)?\.json|\.claude/hooks)`, input.path)
+}
+
+# ---------------------------------------------------------------- verdict
+
+result := {"action": "deny", "rule": d[0], "reason": d[1]} if {
+	count(denies) > 0
+	d := sort([x | some x in denies])[0]
+} else := {"action": "ask", "rule": a[0], "reason": a[1]} if {
+	count(asks) > 0
+	a := sort([x | some x in asks])[0]
+} else := {"action": "allow", "rule": al[0], "reason": al[1]} if {
+	count(allows) > 0
+	al := sort([x | some x in allows])[0]
+} else := {"action": "deny", "rule": "default-deny", "reason": "no rule matched; Interlock defaults to deny"}
