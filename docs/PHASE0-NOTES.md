@@ -43,20 +43,37 @@ Look for:
 - **default-deny volume** → each distinct command class needs classifying into allow/ask/deny. This is the main tuning work.
 - **ask volume** → in enforce mode (pre-phase-3) every `ask` behaves as deny. If asks fire dozens of times a day, enforce will be unbearable until the approval channel exists — tune accordingly or build phase 3 sooner.
 
+## Policy v1 result (2026-09-17)
+
+A1-A5 + interlock-read + gh handling shipped and tested (39 policy tests green).
+Replaying the 229 logged operations through v1:
+
+| | v0 (starter) | v1 |
+|---|---|---|
+| would-deny | 173 | **32** |
+| allow | 81 | 199 |
+| ask | 0 | 23 |
+| default-deny | 152 | **28** |
+
+The 28 remaining default-denies are the genuine long tail: multi-line scripts,
+pipe continuations, `for` loops, and unclassified verbs (`sed`, `terragrunt`,
+`curl`, `sqlite3`, plain `rm -f file`). Not simple false positives - these are
+the round-2 material. `curl` deliberately left unclassified (exfiltration risk).
+
 ## Backlog (in order)
 
-1. **Allow interlock read-only subcommands.** `interlock log|version|eval` should be
-   `allow`; writes to `~/.interlock` stay denied via `protect-the-gate`.
-2. **Decide the quoted-string stance.** Options: (a) keep whole-string matching
-   (safe, noisy), (b) strip quoted segments before matching dangerous verbs,
-   (c) tokenize and match only command positions. Leaning (a) for deny rules +
-   accepting noise, since under-matching is the worse failure. Decide with data.
-3. **Compound commands.** One Bash call can chain many commands (`a && b; c`).
-   Currently matched as one string — fine for deny (any bad part taints the call),
-   but allowlist rules only match at string start (`^`), so `git status && rm -rf /`
-   can't sneak an allow. Verify that property stays true as rules grow.
-4. **Tune from audit data** (the review session above) until a week of normal
-   work shows zero false would-denies.
+- [x] A1 Strip leading `cd`/`VAR=`/`export` prefixes before allow-list matching.
+- [x] A2 MCP classification: read -> allow, write -> ask, unclassified -> ask.
+- [x] A3 adb rule: read -> allow, disable/uninstall/install/reboot -> ask.
+- [x] A4 Tighten `no-evasion-decode` to real decode->shell pipelines.
+- [x] A5 Prod-profile guard: `AWS_PROFILE=*prod*` + aws mutate -> ask.
+- [x] Allow interlock's own read subcommands (`log`/`version`/`eval`).
+- [x] `gh` handling: read subcommands allow, create/merge/delete/secret -> ask.
+
+Remaining:
+6. **Round-2 observe** (A6): run a few more days on v1, then classify the long
+   tail - `sed`/`terragrunt --version`/`sqlite3` reads (likely allow), `curl`
+   (keep unclassified or localhost-only), plain `rm -f <file>` (ask).
 5. **Flip to enforce (Phase 1).** Change the hook command in settings.json to:
    `INTERLOCK_MODE=enforce /Users/souravkundu/.interlock/bin/interlock hook claude-code`
    Expectations: denies block with reason fed to the model; asks block too
