@@ -100,6 +100,20 @@ func TestDecisions(t *testing.T) {
 		// -------- interlock's own read commands
 		{"interlock log", shell("/Users/x/.interlock/bin/interlock log 30"), "allow", "interlock-readonly"},
 		{"interlock version", shell("~/.interlock/bin/interlock version"), "allow", "interlock-readonly"},
+
+		// -------- round 2: IaC, control-flow, sed/git reads, single-file rm
+		{"terragrunt version", shell("terragrunt --version"), "allow", "iac-readonly"},
+		{"terraform plan", shell("cd /infra && terraform plan"), "allow", "iac-readonly"},
+		{"terragrunt run-all apply asks", shell("terragrunt run-all apply"), "ask", "terraform-mutate"},
+		{"terragrunt destroy asks", shell("cd /infra && terragrunt destroy"), "ask", "terraform-mutate"},
+		{"for loop benign", shell("for r in a b c; do echo $r; done"), "allow", "shell-control-flow"},
+		{"while read", shell("while read l; do echo $l; done < f"), "allow", "shell-control-flow"},
+		{"for loop with rm still denies", shell("for x in a b; do rm -rf /; done"), "deny", "rm-root"},
+		{"for loop with push still denies", shell("for r in a b; do git push origin main; done"), "deny", "protect-branch-push"},
+		{"sed read", shell("sed -n '82,241p' file.mjs"), "allow", "readonly-shell"},
+		{"git rev-parse", shell("git rev-parse --abbrev-ref HEAD"), "allow", "readonly-shell"},
+		{"unzip", shell("unzip -o -q x.zip -d /tmp/out"), "allow", "readonly-shell"},
+		{"single-file rm asks", shell("rm -f scripts/temp.mjs"), "ask", "rm-single-file"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

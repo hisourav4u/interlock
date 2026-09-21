@@ -92,12 +92,16 @@ asks contains ["git-push", "pushing requires an explicit human instruction"] if 
 	not regex.match(`(\s--force(-with-lease)?\b|\s-f\b)`, cmd)
 }
 
+asks contains ["rm-single-file", "deleting files pauses for a human"] if {
+	regex.match(`(^|[|;&]\s*|\bdo\s+)rm\s+`, cmd)
+}
+
 asks contains ["rm-recursive", "recursive force delete pauses for a human"] if {
 	regex.match(`\brm\s+-[A-Za-z]*[rR][A-Za-z]*f|\brm\s+-[A-Za-z]*f[A-Za-z]*[rR]`, cmd)
 }
 
-asks contains ["terraform-mutate", "terraform/tofu apply and destroy pause for a human"] if {
-	regex.match(`\b(terraform|tofu)\s+(apply|destroy)\b`, cmd)
+asks contains ["terraform-mutate", "terraform/terragrunt/tofu apply and destroy pause for a human"] if {
+	regex.match(`\b(terraform|terragrunt|tofu)\s+(run-all\s+)?(apply|destroy)\b`, cmd)
 }
 
 asks contains ["kubectl-mutate", "cluster mutations pause for a human"] if {
@@ -164,13 +168,26 @@ allows contains ["mcp-read", "MCP read operation"] if {
 }
 
 allows contains ["readonly-shell", "read-only or benign shell command"] if {
-	regex.match(`^\s*(git\s+(status|log|diff|show|branch|remote|fetch|add|commit|checkout|switch|stash|restore|clone|init|config)\b|gh\s+(api|pr\s+(view|list|diff|checks|status)|repo\s+(view|list|clone)|issue\s+(view|list)|run\s+(view|list|watch)|auth\s+status|browse|search)\b|ls\b|cat\b|head\b|tail\b|grep\b|rg\b|find\b|pwd\b|echo\b|printf\b|which\b|whoami\b|df\b|du\b|ps\b|uptime\b|date\b|wc\b|stat\b|file\b|env\b|printenv\b|sort\b|uniq\b|jq\b|mkdir\b|touch\b|sleep\b|go\s+(build|test|vet|run)\b|npm\s+(test|run\s+lint|ci|install)\b|python3?\b|node\b|make\b)`, core)
+	regex.match(`^\s*(git\s+(status|log|diff|show|branch|remote|fetch|add|commit|checkout|switch|stash|restore|clone|init|config|rev-parse|rev-list|describe|cat-file|show-ref|ls-files|ls-remote|blame)\b|gh\s+(api|pr\s+(view|list|diff|checks|status)|repo\s+(view|list|clone)|issue\s+(view|list)|run\s+(view|list|watch)|auth\s+status|browse|search)\b|ls\b|cat\b|head\b|tail\b|grep\b|rg\b|find\b|pwd\b|echo\b|printf\b|which\b|whoami\b|df\b|du\b|ps\b|uptime\b|date\b|wc\b|stat\b|file\b|env\b|printenv\b|sort\b|uniq\b|jq\b|sed\b|awk\b|cut\b|tr\b|unzip\b|xxd\b|mkdir\b|touch\b|sleep\b|go\s+(build|test|vet|run)\b|npm\s+(test|run\s+lint|ci|install)\b|python3?\b|node\b|make\b)`, core)
 }
 
 # A1: a command that was ONLY leading prefixes (pure cd / var assignment) is benign.
 allows contains ["benign-prefix", "cd / variable assignment with no command"] if {
 	input.kind == "shell"
 	core == ""
+}
+
+# read-only IaC (terraform/terragrunt/tofu plan/version/output/validate) flows through.
+allows contains ["iac-readonly", "read-only IaC command"] if {
+	regex.match(`\b(terraform|terragrunt|tofu)\s+(--version|version|plan|output|show|validate|init|fmt|providers|graph|state\s+(list|show))\b`, core)
+	not regex.match(`\b(terraform|terragrunt|tofu)\s+(run-all\s+)?(apply|destroy)\b`, core)
+}
+
+# shell control-flow (for/while/until/if/case): allowed at the allow layer, but
+# dangerous bodies are still caught because deny rules scan the FULL command.
+allows contains ["shell-control-flow", "shell loop/conditional; dangerous bodies still hit deny rules"] if {
+	input.kind == "shell"
+	regex.match(`^\s*(for|while|until|if|case)\b`, core)
 }
 
 # read-only AWS (describe/list/get/head + sts/configure) flows through.
